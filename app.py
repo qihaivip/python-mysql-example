@@ -40,9 +40,17 @@ def get_connection():
     import pymysql
 
     kwargs = dict(DB_CONFIG, autocommit=True, connect_timeout=10)
-    if os.path.exists(CA_PATH):
-        # TiDB Cloud Starter requires TLS on the public endpoint.
-        kwargs["ssl"] = {"ca": CA_PATH}
+    # TiDB Cloud Starter requires TLS on the public endpoint.
+    ca = CA_PATH if os.path.exists(CA_PATH) else None
+    if ca is None:
+        try:
+            import certifi
+
+            ca = certifi.where()
+        except ImportError:
+            ca = None
+    if ca:
+        kwargs["ssl"] = {"ca": ca}
     return pymysql.connect(**kwargs)
 
 
