@@ -1,0 +1,29 @@
+# Render Blueprint: one free Python web service in Singapore,
+# next to the TiDB Cloud Starter instance (AWS Singapore).
+services:
+  - type: web
+    name: qihaivip-python-mysql
+    runtime: python
+    region: singapore
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.3"
+      - key: CA_PATH
+        value: /etc/ssl/certs/ca-certificates.crt
+      # Fill these in from the TiDB Cloud console (Connect dialog).
+      # sync: false means Render asks you for the value and never
+      # stores it in this file.
+      - key: TIDB_HOST
+        sync: false
+      - key: TIDB_PORT
+        value: "4000"
+      - key: TIDB_USER
+        sync: false
+      - key: TIDB_PASSWORD
+        sync: false
+      - key: TIDB_DB_NAME
+        value: test
