@@ -1,0 +1,1 @@
+{"$schema":"https://railway.com/railway.schema.json","deploy":{"healthcheckPath":"/healthz","healthcheckTimeout":120,"restartPolicyMaxRetries":3,"restartPolicyType":"ON_FAILURE","startCommand":"gunicorn -k gthread --threads 100 -w 1 app:app --bind 0.0.0.0:$PORT"}}
