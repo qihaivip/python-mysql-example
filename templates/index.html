@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>匿名聊天室</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div id="app">
+    <!-- Sidebar -->
+    <aside id="sidebar">
+      <header class="side-head">
+        <div class="me" id="me-box" title="点击修改昵称和头像">
+          <span class="avatar big" id="me-avatar">🙂</span>
+          <div class="me-text">
+            <div id="me-name">匿名网友</div>
+            <div class="me-sub"><span id="conn-dot" class="dot off"></span><span id="conn-text">连接中…</span></div>
+          </div>
+        </div>
+        <button class="icon-btn" id="sound-btn" title="消息提示音开关">🔔</button>
+      </header>
+
+      <div class="side-actions">
+        <button id="create-group-btn">➕ 建群</button>
+        <button id="join-group-btn">🔗 输邀请码进群</button>
+      </div>
+
+      <div class="side-section">聊天</div>
+      <nav id="room-list"></nav>
+
+      <div class="side-section">在线的人 <span id="online-count"></span></div>
+      <div id="online-list"></div>
+      <div class="side-foot">完全匿名 · 无需注册<br>点击在线的人可以私聊</div>
+    </aside>
+    <div id="scrim"></div>
+
+    <!-- Chat pane -->
+    <main id="chat-pane">
+      <header id="chat-head">
+        <button class="icon-btn only-mobile" id="menu-btn">☰</button>
+        <div class="chat-title">
+          <div id="room-name">大厅</div>
+          <div id="room-sub">公开聊天室</div>
+        </div>
+        <button class="icon-btn" id="share-btn" title="复制邀请链接">📤</button>
+      </header>
+
+      <div id="messages"></div>
+      <div id="typing-bar"></div>
+
+      <div id="reply-bar" class="hidden">
+        <span id="reply-text"></span>
+        <button id="reply-cancel">✕</button>
+      </div>
+
+      <div id="mention-pop" class="hidden"></div>
+
+      <div id="panel" class="hidden">
+        <div class="panel-tabs">
+          <button data-tab="emoji" class="active">😀 表情</button>
+          <button data-tab="sticker">🐱 表情包</button>
+          <button data-tab="mine">⭐ 我的表情包</button>
+        </div>
+        <div id="panel-emoji" class="panel-page"></div>
+        <div id="panel-sticker" class="panel-page hidden"></div>
+        <div id="panel-mine" class="panel-page hidden"></div>
+      </div>
+
+      <footer id="composer">
+        <button class="icon-btn" id="emoji-btn" title="表情 / 表情包">😀</button>
+        <button class="icon-btn" id="image-btn" title="发送图片">🖼️</button>
+        <input type="file" id="image-input" accept="image/*" class="hidden">
+        <textarea id="input" rows="1" maxlength="2000"
+          placeholder="说点什么… 输入 @ 可以艾特人，Enter 发送"></textarea>
+        <button id="send-btn">发送</button>
+      </footer>
+    </main>
+  </div>
+
+  <div id="toast" class="hidden"></div>
+
+  <!-- Profile dialog -->
+  <dialog id="profile-dialog">
+    <form method="dialog" id="profile-form">
+      <h3>我的匿名身份</h3>
+      <label>昵称 <input id="profile-name" maxlength="20"></label>
+      <label>头像（一个 emoji） <input id="profile-avatar" maxlength="8"></label>
+      <div class="avatar-choices" id="avatar-choices"></div>
+      <div class="dialog-actions">
+        <button value="cancel" formnovalidate>取消</button>
+        <button id="profile-random" type="button">🎲 随机一个</button>
+        <button id="profile-save" value="save">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="https://cdn.jsdelivr.net/npm/socket.io-client@4.7.5/dist/socket.io.min.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
