@@ -7,10 +7,18 @@ replies, reactions, recall, typing indicators and online presence.
 
 Database connection comes from environment variables (never hard-coded):
     TIDB_HOST / TIDB_PORT / TIDB_USER / TIDB_PASSWORD / TIDB_DB_NAME / CA_PATH
-Without them the app runs in demo mode with in-memory storage.
+Or set CHAT_DB_PATH=/path/to/chat.db to use a local SQLite database instead
+(takes precedence over TiDB; used on the Altare sandbox after migration).
+Without either the app runs in demo mode with in-memory storage.
+
+Migration export: GET /api/export returns all three tables as JSON when the
+request carries the export token (X-Export-Token header or Bearer auth).
+Only the token's SHA-256 hash lives in this public repo; the plaintext token
+is kept locally (mode 600) and never committed.
 """
 
 import hashlib
+import hmac
 import json
 import os
 import random
@@ -43,7 +51,18 @@ DB_CONFIG = {
     "database": os.environ.get("TIDB_DB_NAME", "test"),
 }
 CA_PATH = os.environ.get("CA_PATH", "/etc/ssl/certs/ca-certificates.crt")
-DB_CONFIGURED = bool(DB_CONFIG["host"] and DB_CONFIG["user"] and DB_CONFIG["password"])
+CHAT_DB_PATH = os.environ.get("CHAT_DB_PATH", "").strip()
+USE_SQLITE = bool(CHAT_DB_PATH)
+DB_CONFIGURED = USE_SQLITE or bool(
+    DB_CONFIG["host"] and DB_CONFIG["user"] and DB_CONFIG["password"]
+)
+
+# SHA-256 of the migration export token (plaintext kept locally, mode 600,
+# never in this public repo). Override via EXPORT_TOKEN_SHA256 to rotate.
+EXPORT_TOKEN_SHA256 = os.environ.get(
+    "EXPORT_TOKEN_SHA256",
+    "64a6d9fafceeb78a392229d19eb256c7792489389e0ae2809ec38eb4fad651ae",
+).strip().lower()
 
 MAX_TEXT = 2000
 MAX_IMAGE_CHARS = 900_000  # ~675 KB binary after base64
@@ -55,7 +74,62 @@ _lock = threading.Lock()
 _tables_ready = False
 
 
+class _SqliteCursor:
+    """Adapt sqlite3 to the PyMySQL DictCursor interface used below.
+
+    Translates MySQL-isms in the shared queries: %s -> ? placeholders and
+    INSERT IGNORE -> INSERT OR IGNORE. Rows come back as dicts.
+    """
+
+    def __init__(self, conn):
+        self._cur = conn.cursor()
+        self.lastrowid = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self._cur.close()
+        return False
+
+    def execute(self, sql, params=None):
+        sql = sql.replace("INSERT IGNORE INTO", "INSERT OR IGNORE INTO")
+        sql = sql.replace("%s", "?")
+        self._cur.execute(sql, params or ())
+        self.lastrowid = self._cur.lastrowid
+        return self
+
+    def fetchone(self):
+        row = self._cur.fetchone()
+        return dict(row) if row is not None else None
+
+    def fetchall(self):
+        return [dict(r) for r in self._cur.fetchall()]
+
+
+class _SqliteConnection:
+    def __init__(self, path):
+        import sqlite3
+
+        parent = os.path.dirname(os.path.abspath(path))
+        os.makedirs(parent, exist_ok=True)
+        self._conn = sqlite3.connect(path, timeout=10, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA busy_timeout=5000")
+        self._conn.execute("PRAGMA synchronous=NORMAL")
+
+    def cursor(self):
+        return _SqliteCursor(self._conn)
+
+    def close(self):
+        self._conn.commit()
+        self._conn.close()
+
+
 def get_connection():
+    if USE_SQLITE:
+        return _SqliteConnection(CHAT_DB_PATH)
     import pymysql
 
     kwargs = dict(DB_CONFIG, autocommit=True, connect_timeout=10,
@@ -81,6 +155,51 @@ def ensure_tables(conn):
         if _tables_ready:
             return
         with conn.cursor() as cur:
+            if USE_SQLITE:
+                cur.execute(
+                    """CREATE TABLE IF NOT EXISTS chat_rooms (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        code TEXT NOT NULL UNIQUE,
+                        name TEXT NOT NULL,
+                        type TEXT NOT NULL DEFAULT 'group',
+                        created_by TEXT DEFAULT '',
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    )"""
+                )
+                cur.execute(
+                    """CREATE TABLE IF NOT EXISTS chat_messages (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        room_code TEXT NOT NULL,
+                        user_id TEXT NOT NULL,
+                        nickname TEXT NOT NULL,
+                        avatar TEXT NOT NULL DEFAULT '🙂',
+                        kind TEXT NOT NULL DEFAULT 'text',
+                        content TEXT,
+                        reply_to INTEGER NULL,
+                        reply_preview TEXT DEFAULT '',
+                        mentions TEXT,
+                        deleted INTEGER NOT NULL DEFAULT 0,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    )"""
+                )
+                cur.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_room_id "
+                    "ON chat_messages (room_code, id)"
+                )
+                cur.execute(
+                    """CREATE TABLE IF NOT EXISTS chat_reactions (
+                        message_id INTEGER NOT NULL,
+                        user_id TEXT NOT NULL,
+                        emoji TEXT NOT NULL,
+                        PRIMARY KEY (message_id, user_id, emoji)
+                    )"""
+                )
+                cur.execute(
+                    "INSERT OR IGNORE INTO chat_rooms (code, name, type) "
+                    "VALUES ('lobby', '大厅', 'public')"
+                )
+                _tables_ready = True
+                return
             cur.execute(
                 """CREATE TABLE IF NOT EXISTS chat_rooms (
                     id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -135,10 +254,25 @@ def _now_iso():
     return datetime.now(timezone.utc).isoformat()
 
 
+def _parse_dt(value):
+    """Normalize TiDB datetime / SQLite 'YYYY-MM-DD HH:MM:SS' (UTC) / ISO str."""
+    if isinstance(value, datetime):
+        dt = value
+    elif isinstance(value, str) and value:
+        try:
+            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
 def _msg_out(row, reactions=None):
-    created = row.get("created_at")
-    if isinstance(created, datetime):
-        created = created.replace(tzinfo=timezone.utc).isoformat()
+    parsed = _parse_dt(row.get("created_at"))
+    created = parsed.isoformat() if parsed else row.get("created_at")
     mentions = row.get("mentions") or []
     if isinstance(mentions, str):
         try:
@@ -352,14 +486,8 @@ def recall_message(message_id, user_id):
     msg = get_message(message_id)
     if not msg or msg["user_id"] != user_id or msg.get("deleted"):
         return None
-    created = msg.get("created_at")
-    if isinstance(created, datetime):
-        age = (datetime.now(timezone.utc) - created.replace(tzinfo=timezone.utc)).total_seconds()
-    else:
-        try:
-            age = (datetime.now(timezone.utc) - datetime.fromisoformat(created)).total_seconds()
-        except (TypeError, ValueError):
-            age = 0
+    parsed = _parse_dt(msg.get("created_at"))
+    age = (datetime.now(timezone.utc) - parsed).total_seconds() if parsed else 0
     if age > RECALL_WINDOW_SECS:
         return None
     if not DB_CONFIGURED:
@@ -488,6 +616,67 @@ def healthz():
         return {"status": "ok", "database": "connected"}
     except Exception as exc:
         return {"status": "error", "database": f"{type(exc).__name__}: {exc}"}, 500
+
+
+@app.get("/api/export")
+def api_export():
+    """Full three-table export for migration; token-hash authenticated.
+
+    Send the plaintext token as X-Export-Token (or Authorization: Bearer).
+    Only its SHA-256 hash is in this repo (EXPORT_TOKEN_SHA256).
+    """
+    token = request.headers.get("X-Export-Token", "")
+    if not token:
+        auth = request.headers.get("Authorization", "")
+        if auth.lower().startswith("bearer "):
+            token = auth[7:].strip()
+    digest = hashlib.sha256(token.encode()).hexdigest() if token else ""
+    if not EXPORT_TOKEN_SHA256 or not hmac.compare_digest(digest, EXPORT_TOKEN_SHA256):
+        return jsonify({"error": "unauthorized"}), 401
+    if not DB_CONFIGURED:
+        return jsonify({"error": "database not configured"}), 503
+    conn = get_connection()
+    try:
+        ensure_tables(conn)
+        with conn.cursor() as cur:
+            cur.execute("SELECT * FROM chat_rooms ORDER BY id ASC")
+            rooms = cur.fetchall()
+            cur.execute("SELECT * FROM chat_messages ORDER BY id ASC")
+            messages = cur.fetchall()
+            cur.execute(
+                "SELECT * FROM chat_reactions ORDER BY message_id, user_id, emoji"
+            )
+            reactions = cur.fetchall()
+    finally:
+        conn.close()
+
+    def clean(rows):
+        out = []
+        for row in rows:
+            item = {}
+            for key, value in row.items():
+                if isinstance(value, datetime):
+                    parsed = _parse_dt(value)
+                    value = parsed.isoformat() if parsed else str(value)
+                item[key] = value
+            out.append(item)
+        return out
+
+    rooms, messages, reactions = clean(rooms), clean(messages), clean(reactions)
+    return jsonify(
+        {
+            "exported_at": _now_iso(),
+            "source": "sqlite" if USE_SQLITE else "tidb",
+            "counts": {
+                "rooms": len(rooms),
+                "messages": len(messages),
+                "reactions": len(reactions),
+            },
+            "rooms": rooms,
+            "messages": messages,
+            "reactions": reactions,
+        }
+    )
 
 
 @app.get("/api/rooms")

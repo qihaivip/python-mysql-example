@@ -42,6 +42,16 @@ CA_PATH=/etc/ssl/certs/ca-certificates.crt
 
 密码只放在部署平台的环境变量里，不要写进代码或提交到 Git。
 
+也可以改用本地 SQLite（设了就优先于 TiDB，Altare 沙箱迁移后用这个）：
+
+```
+CHAT_DB_PATH=/root/services/data/chat.db
+```
+
+迁移导出：`GET /api/export` 带 `X-Export-Token` 头返回三表全量 JSON
+（仓库里只有 token 的 SHA-256 哈希，明文只存本地 600 权限文件）；
+导入：`python3 scripts/import_to_sqlite.py export.json chat.db`。
+
 ## 本地运行
 
 ```bash
